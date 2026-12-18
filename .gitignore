@@ -1,0 +1,15 @@
+# Dependencies and local tooling
+node_modules/
+.wrangler/
+.dev.vars
+.venv/
+__pycache__/
+*.pyc
+
+# Local spec cache
+.spec/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+*.log
