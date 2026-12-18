@@ -24,13 +24,13 @@ Then implement, verify, and archive the change when its tasks are done. The `spe
 
 ## Current work
 
-- `mc-bug-tracker` — Minecraft Java bug tracker with live stats (0/8 tasks)
+- No open change.
 
 ## Capabilities
 
 - (No capability specs yet; add `openspec/specs/<capability>/spec.md`.)
 
-_Last generated: 2026-12-18T03:12:46.197Z_
+_Last generated: 2026-12-18T03:44:06.609Z_
 <!-- dsh-spec-kit:end -->
 
 ## User notes

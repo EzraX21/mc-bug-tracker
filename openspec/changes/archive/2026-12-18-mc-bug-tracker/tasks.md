@@ -7,4 +7,4 @@
 - [x] 5. Verify locally with syntax checks, Playwright desktop/mobile checks, and a Pages Function test.
 - [x] 6. Create the GitHub repository and push the project.
 - [x] 7. Connect the repository to Cloudflare Pages and verify the live site and `/api/stats`.
-- [ ] 8. Record final state and handoff notes.
+- [x] 8. Record final state and handoff notes.
