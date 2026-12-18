@@ -5,6 +5,6 @@
 - [x] 3. Implement the stats aggregation function and the statistics view with breakdown charts.
 - [x] 4. Add local server, README, wrangler config, and deployment notes.
 - [x] 5. Verify locally with syntax checks, Playwright desktop/mobile checks, and a Pages Function test.
-- [ ] 6. Create the GitHub repository and push the project.
-- [ ] 7. Connect the repository to Cloudflare Pages and verify the live site and `/api/stats`.
+- [x] 6. Create the GitHub repository and push the project.
+- [x] 7. Connect the repository to Cloudflare Pages and verify the live site and `/api/stats`.
 - [ ] 8. Record final state and handoff notes.

@@ -60,6 +60,8 @@ python3 -m http.server 8000 --directory public
 
 ## Deployment
 
+Production is deployed from `main` through Cloudflare Pages, connected to the GitHub repository. Every push to `main` triggers a new production deployment. The aggregate stats endpoint is the Pages Function in `functions/api/stats.js`, which runs on Cloudflare Workers.
+
 The project is designed for Cloudflare Pages with a GitHub connection.
 
 1. Push this repository to GitHub.
