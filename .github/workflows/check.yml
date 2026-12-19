@@ -19,3 +19,6 @@ jobs:
           node --check public/js/api.js
           node --check public/js/app.js
           node --check functions/api/stats.js
+          node --check functions/api/search.js
+          node --check functions/api/translate.js
+          node --check scripts/sync.mjs

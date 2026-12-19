@@ -10,8 +10,10 @@ An unofficial, multilingual, live viewer for Mojang's Minecraft: Java Edition bu
 ## What it does
 
 - Lists and searches Minecraft: Java Edition (`MC`) issues from Mojang's official public API.
-- Filters by status and resolution, sorts by creation/update/priority, and paginates with the API's continuation tokens.
+- Searches with a full-text index (Cloudflare D1 + FTS5) that weights summary above description and comments, and matches exact `MC-12345` keys. Exact keys that are not in the partial index fall back to the official tracker.
+- Filters by status and resolution, sorts by relevance/creation/update/priority, and paginates with the API's continuation tokens.
 - Opens an issue with its description, metadata, linked issues, attachments, and comments.
+- Translates issue summaries, descriptions, and comments with Workers AI, with an original/translation toggle and KV-backed translation caching.
 - Shows a statistics dashboard:
   - total issue IDs,
   - real bugs after removing duplicate/noise reports,
@@ -22,12 +24,39 @@ An unofficial, multilingual, live viewer for Mojang's Minecraft: Java Edition bu
 
 Java Edition only for now. The code is structured so other Mojira projects can be added later.
 
+## Search
+
+Text searches use a D1 FTS5 index (`issues_fts`) with the `trigram` tokenizer, which works for English and CJK substrings. The query weights are:
+
+| Field | Weight |
+| --- | ---: |
+| key | 10 |
+| summary | 6 |
+| description | 2 |
+| comments | 1 |
+
+- Exact `MC-12345` input uses a direct key lookup.
+- Short queries (under 3 characters) fall back to `LIKE`.
+- Queries with no index match or an unavailable index fall back to the official JQL search.
+- The index is synced from the official API by `scripts/sync.mjs`, run by the `Sync search index` GitHub Actions workflow (every 30 minutes for incremental updates, plus a comments pass).
+- The official API only exposes pages 0–8 per query, so the sync partitions history by created-date windows and recursively splits any window that returns more than 900 issues.
+- Because D1's free tier limits daily row writes, the initial backfill is done in date-range chunks. The workflow supports manual `backfill` runs with `since` / `until` inputs.
+
+## Translation
+
+- `POST /api/translate` uses Workers AI (`@cf/meta/m2m100-1.2b`) and a KV namespace for cached translations (30-day TTL).
+- Protected fragments are never sent to the model: `MC-xxxxx` keys, version strings (`1.21.4`, `24w14a`, `26.3-snapshot-7`), code blocks/inline code, URLs, selectors, tags, and commands. Only plain prose is translated, then the protected fragments are re-inserted verbatim.
+- The list has a per-issue translate button. The detail page can translate the summary, description (HTML text nodes only; `<code>` and `<pre>` are skipped), and comments, with a toggle back to the original.
+- Machine translation is labeled as such and is for reference only.
+
 ## Data sources
 
 | Data | Source |
 | --- | --- |
 | Issue list, issue detail, comments, links | Official Mojang API at `bugs.mojang.com` |
 | Aggregate totals and breakdown counts | Community mirror `mojira.dev` (synced with the official tracker) |
+| Full-text search index | Cloudflare D1 FTS5, synced from the official API by GitHub Actions |
+| Machine translation | Cloudflare Workers AI, cached in Workers KV |
 
 The official API does not expose a total count. Counting all 252k+ MC issues through the official API would require thousands of requests and tens of minutes per refresh, so aggregate counts come from `mojira.dev`'s `total_count`. The user-facing issue content still comes from Mojang's official API.
 
@@ -50,7 +79,7 @@ python3 serve.py
 # open http://127.0.0.1:8000
 ```
 
-`serve.py` serves `public/` and disables browser caching. On a plain local server the `/api/stats` endpoint does not exist, so the frontend falls back to the same aggregation against `mojira.dev` from the browser. On Cloudflare Pages, `/api/stats` is handled by a Pages Function.
+`serve.py` serves `public/` and disables browser caching. On a plain local server the `/api/stats` endpoint does not exist, so the frontend falls back to the same aggregation against `mojira.dev` from the browser. On Cloudflare Pages, `/api/stats` is handled by a Pages Function. Search falls back to the official JQL search when `/api/search` is unavailable; translation requires the Pages Functions runtime (`wrangler pages dev`).
 
 You can also use any static server:
 
@@ -72,7 +101,7 @@ The project is designed for Cloudflare Pages with a GitHub connection.
    - **Build output directory:** `public`
 5. Deploy.
 
-Cloudflare Pages automatically detects `functions/` and deploys `functions/api/stats.js` as a Pages Function on the Workers runtime. `wrangler.toml` also declares `pages_build_output_dir = "public"`.
+Cloudflare Pages automatically detects `functions/` and deploys the Pages Functions on the Workers runtime. `wrangler.toml` declares the D1 database (`DB`), the KV namespace (`TRANSLATIONS`), and the Workers AI binding (`AI`). The GitHub repository needs these Actions secrets for the sync workflow: `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `D1_DATABASE_ID`.
 
 A manual deploy is possible with Wrangler:
 
@@ -95,8 +124,17 @@ public/
   vendor/purify.min.js
 functions/
   api/stats.js        GET /api/stats (Pages Function / Workers runtime)
+  api/search.js       GET /api/search (D1 FTS5 search)
+  api/translate.js    POST /api/translate (Workers AI + KV cache)
+db/
+  schema.sql          D1 tables, FTS5 index, triggers
+scripts/
+  sync.mjs            Official API → D1 sync (backfill / incremental / comments)
+.github/workflows/
+  check.yml           Syntax checks
+  sync.yml            Scheduled search-index sync
 serve.py              Local static server
-wrangler.toml         Cloudflare Pages configuration
+wrangler.toml         Cloudflare Pages configuration and bindings
 ```
 
 ## Notes and limitations

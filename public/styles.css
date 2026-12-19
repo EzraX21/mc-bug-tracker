@@ -604,6 +604,41 @@ main:focus {
   transition: color 0.15s ease, transform 0.15s ease;
 }
 
+.issue-row .translate-btn {
+  flex: 0 0 auto;
+  min-height: 30px;
+  padding: 5px 9px;
+  border-color: var(--border);
+  background: var(--surface-2);
+  color: var(--accent-strong);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.issue-row .translate-btn:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.translation-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-size: 11px;
+  font-weight: 700;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.issue-head .translate-btn {
+  min-height: 32px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
 .issue-row:hover .issue-arrow {
   color: var(--accent);
   transform: translateX(2px);

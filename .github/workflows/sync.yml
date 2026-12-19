@@ -1,0 +1,60 @@
+name: Sync search index
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Sync mode"
+        required: true
+        default: incremental
+        type: choice
+        options:
+          - incremental
+          - backfill
+          - comments
+      since:
+        description: "Backfill start date (YYYY-MM-DD, UTC)"
+        required: false
+        type: string
+      until:
+        description: "Backfill end date (YYYY-MM-DD, UTC)"
+        required: false
+        type: string
+      limit:
+        description: "Maximum issues to process"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcbug-search-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Sync D1 search index
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+        run: |
+          MODE="${{ inputs.mode || 'incremental' }}"
+          ARGS=("--mode" "$MODE")
+          if [ -n "${{ inputs.since }}" ]; then ARGS+=("--since" "${{ inputs.since }}"); fi
+          if [ -n "${{ inputs.until }}" ]; then ARGS+=("--until" "${{ inputs.until }}"); fi
+          if [ -n "${{ inputs.limit }}" ]; then ARGS+=("--limit" "${{ inputs.limit }}"); fi
+          node scripts/sync.mjs "${ARGS[@]}"
+          if [ "$MODE" = "incremental" ]; then
+            node scripts/sync.mjs --mode comments --comments-limit 200
+          fi

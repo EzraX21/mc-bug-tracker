@@ -11,7 +11,7 @@
   const GITHUB_URL = "https://github.com/EzraX21/mc-bug-tracker";
   const OFFICIAL_BROWSE = "https://bugs.mojang.com/browse/MC/issues/";
   const PAGE_SIZES = [25, 50, 100];
-  const SORTS = ["newest", "oldest", "updated", "priority"];
+  const SORTS = ["relevance", "newest", "oldest", "updated", "priority"];
   const COMMENT_LIMIT = 20;
   const ATTACHMENT_LIMIT = 8;
 
@@ -19,6 +19,7 @@
     lang: "en",
     route: { name: "issues", params: new URLSearchParams() },
     nav: { fromList: false },
+    translations: {},
     list: {
       query: "",
       status: "",
@@ -35,7 +36,11 @@
       error: null,
       fetchedAt: null,
       requestId: 0,
-      controller: null
+      controller: null,
+      mode: "browse",
+      searchTotal: null,
+      searchIndexed: null,
+      indexFallback: false
     },
     stats: {
       data: null,
@@ -53,7 +58,8 @@
       error: null,
       requestId: 0,
       commentsExpanded: false,
-      attachmentsExpanded: false
+      attachmentsExpanded: false,
+      translation: null
     }
   };
 
@@ -125,11 +131,12 @@
   function applyHashToState() {
     if (state.route.name !== "issues") return false;
     const params = state.route.params;
+    const query = params.get("q") || "";
     const next = {
-      query: params.get("q") || "",
+      query: query,
       status: validStatus(params.get("status")),
       resolution: validResolution(params.get("resolution")),
-      sort: validSort(params.get("sort")) || "newest",
+      sort: validSort(params.get("sort")) || (query ? "relevance" : "newest"),
       pageSize: validSize(params.get("size")) || 25
     };
     const changed = next.query !== state.list.query
@@ -175,6 +182,20 @@
     list.error = null;
     list.fetchedAt = null;
     list.requestId += 1;
+    list.mode = "browse";
+    list.searchTotal = null;
+    list.searchIndexed = null;
+    list.indexFallback = false;
+  }
+
+  function adjustSortForQuery() {
+    if (state.list.query.trim()) {
+      if (state.list.sort === "newest") state.list.sort = "relevance";
+    } else if (state.list.sort === "relevance") {
+      state.list.sort = "newest";
+    }
+    const select = document.getElementById("filter-sort");
+    if (select) select.value = state.list.sort;
   }
 
   function resetIssue(key) {
@@ -187,7 +208,8 @@
       error: null,
       requestId: state.issue.requestId + 1,
       commentsExpanded: false,
-      attachmentsExpanded: false
+      attachmentsExpanded: false,
+      translation: null
     };
   }
 
@@ -304,6 +326,8 @@
       select.addEventListener("change", function (event) {
         const lang = I18N.setLanguage(event.target.value);
         state.lang = lang;
+        state.translations = {};
+        if (state.issue.translation) state.issue.translation = null;
         document.documentElement.lang = I18N.htmlLang(lang);
         renderHeader();
         renderFooter();
@@ -378,6 +402,7 @@
         const value = input.value;
         if (value !== state.list.query) {
           state.list.query = value;
+          adjustSortForQuery();
           resetList();
           updateHash();
         }
@@ -388,6 +413,7 @@
         timer = setTimeout(function () {
           if (input.value === state.list.query) return;
           state.list.query = input.value;
+          adjustSortForQuery();
           resetList();
           updateHash();
           loadIssues();
@@ -476,6 +502,51 @@
     list.initialized = true;
     list.loading = true;
     list.error = null;
+    list.indexFallback = false;
+
+    const query = list.query.trim();
+
+    if (query) {
+      if (state.route.name === "issues") renderIssueResults();
+      try {
+        const data = await API.searchIndexed({
+          query: query,
+          status: list.status,
+          resolution: list.resolution,
+          sort: list.sort,
+          page: list.page,
+          limit: list.pageSize
+        });
+        if (requestId !== list.requestId) return;
+        if (Number(data.indexed) > 0) {
+          if (!data.exactMiss) {
+            list.issues = data.issues || [];
+            list.mode = "search";
+            list.searchTotal = Number(data.total) || 0;
+            list.searchIndexed = Number(data.indexed) || 0;
+            list.isLast = !data.hasMore;
+            list.nextPageToken = null;
+            list.loading = false;
+            list.fetchedAt = new Date().toISOString();
+            if (state.route.name === "issues") renderIssueResults();
+            return;
+          }
+          // Exact MC key that is not in the partial index: let the official
+          // tracker resolve it so old issues remain directly addressable.
+        } else {
+          list.indexFallback = true;
+        }
+      } catch (searchError) {
+        if (searchError && searchError.name === "AbortError") return;
+        list.indexFallback = true;
+      }
+    }
+
+    // Official tracker path: used for browsing and as a fallback when the
+    // search index is unavailable or still being backfilled.
+    if (list.mode === "search") list.page = 0;
+    list.mode = "browse";
+    list.searchTotal = null;
     if (list.page > 8 && !list.tokens[list.page]) list.page = 8;
 
     if (state.route.name === "issues") renderIssueResults();
@@ -544,15 +615,26 @@
       return;
     }
 
+    const isSearch = list.mode === "search";
     const rows = list.issues.map(function (issue) {
       const fields = issue.fields || {};
       const status = fields.status && fields.status.name;
       const resolution = fields.resolution && fields.resolution.name;
       const votes = fields.customfield_10070;
-      const reportLang = API.detectReportLanguage(fields.summary || "");
+      const originalSummary = fields.summary || "";
+      const reportLang = API.detectReportLanguage(originalSummary);
+      const translation = state.translations[issue.key];
+      const summary = translation && translation.summary && translation.summary.showing
+        ? translation.summary.translated
+        : originalSummary;
+      const translationSource = normalizeTranslationSource(reportLang);
+      const canTranslate = Boolean(translation && translation.summary) || (translationSource !== state.lang && reportLang !== "unknown");
+      const translateLabel = translation && translation.summary
+        ? (translation.summary.showing ? t("translate.original") : t("translate.translation"))
+        : t("translate.action");
       return '<article class="issue-row" data-issue-key="' + escapeHtml(issue.key) + '" tabindex="0" role="link">'
         + '<div class="issue-key">' + escapeHtml(issue.key) + "</div>"
-        + '<div class="issue-main"><div class="issue-summary">' + escapeHtml(fields.summary || "") + "</div>"
+        + '<div class="issue-main"><div class="issue-summary">' + escapeHtml(summary) + "</div>"
         + '<div class="issue-meta">'
         + statusBadge(status)
         + resolutionBadge(resolution)
@@ -560,14 +642,21 @@
         + '<span class="meta-item">' + escapeHtml(t("issue.created")) + " " + escapeHtml(I18N.formatDate(fields.created)) + "</span>"
         + (votes !== null && votes !== undefined ? '<span class="meta-item">' + escapeHtml(t("issue.votes")) + " " + escapeHtml(formatNumber(votes)) + "</span>" : "")
         + "</div></div>"
+        + (canTranslate
+          ? '<button class="translate-btn" type="button" data-action="translate-summary" data-key="' + escapeHtml(issue.key) + '" aria-label="' + escapeHtml(translateLabel + " " + issue.key) + '">' + escapeHtml(translateLabel) + "</button>"
+          : "")
         + '<div class="issue-arrow" aria-hidden="true">→</div>'
         + "</article>";
     }).join("");
 
     const canPrev = list.page > 0;
-    const canNext = !list.isLast && (list.page < 8 || Boolean(list.nextPageToken));
-    const limitReached = !list.isLast && list.page >= 8 && !list.nextPageToken;
-    container.innerHTML = '<div class="results-meta"><span>' + escapeHtml(t("list.showing", { count: formatNumber(list.issues.length) })) + "</span>"
+    const canNext = isSearch ? !list.isLast : (!list.isLast && (list.page < 8 || Boolean(list.nextPageToken)));
+    const limitReached = !isSearch && !list.isLast && list.page >= 8 && !list.nextPageToken;
+    const metaText = isSearch && list.searchTotal !== null
+      ? t("list.showingOf", { count: formatNumber(list.issues.length), total: formatNumber(list.searchTotal) })
+      : t("list.showing", { count: formatNumber(list.issues.length) });
+    container.innerHTML = (list.indexFallback ? '<div class="notice notice-warning">' + escapeHtml(t("list.searchFallback")) + "</div>" : "")
+      + '<div class="results-meta"><span>' + escapeHtml(metaText) + "</span>"
       + (list.fetchedAt ? "<span>" + escapeHtml(t("list.updated", { time: I18N.formatDateTime(list.fetchedAt) })) + "</span>" : "")
       + "</div>"
       + '<div class="issue-list">' + rows + "</div>"
@@ -838,8 +927,14 @@
     const resolution = fields.resolution && fields.resolution.name;
     const summary = fields.summary || issue.key;
     const reportLang = API.detectReportLanguage(summary + " " + (ADF.textFromAdf(fields.description) || ""));
+    const translationSource = normalizeTranslationSource(reportLang);
     const descriptionHtml = ADF.renderDescription(issue);
     const environmentHtml = ADF.renderRichValue(fields.environment);
+    const translation = state.issue.translation;
+    const showingTranslation = Boolean(translation && translation.showing && translation.summary);
+    const summaryText = showingTranslation ? translation.summary.translated : summary;
+    const descriptionToShow = showingTranslation && translation.description ? translation.description.translated : descriptionHtml;
+    const translatedBodies = showingTranslation && translation.commentBodies ? translation.commentBodies : {};
     const links = Array.isArray(fields.issuelinks) ? fields.issuelinks : [];
     const attachments = Array.isArray(fields.attachment) ? fields.attachment : [];
     const labels = Array.isArray(fields.labels) ? fields.labels : [];
@@ -900,9 +995,8 @@
       const author = comment.author || {};
       const name = author.displayName || author.name || t("issue.anonymous");
       const avatar = safeUrl(author.avatarUrls && (author.avatarUrls["48x48"] || author.avatarUrls["24x24"]));
-      const body = typeof comment.renderedBody === "string" && comment.renderedBody.trim()
-        ? ADF.sanitizeHtml(comment.renderedBody)
-        : ADF.renderRichValue(comment.body);
+      const originalBody = commentBodyHtml(comment);
+      const body = translatedBodies[comment.id] || originalBody;
       const initial = escapeHtml(String(name).slice(0, 1).toUpperCase());
       return '<article class="comment">'
         + '<div class="comment-head">'
@@ -953,18 +1047,35 @@
       ? '<section class="panel"><h2>' + escapeHtml(t("issue.environment")) + '</h2><div class="issue-description">' + environmentHtml + "</div></section>"
       : "";
 
+    const translationButton = (function () {
+      if (translation && translation.loading) {
+        return '<button class="btn btn-ghost btn-small translate-btn" type="button" data-action="translate-issue" disabled>' + escapeHtml(t("translate.loading")) + "</button>";
+      }
+      if (translation && translation.summary) {
+        return '<button class="btn btn-ghost btn-small translate-btn" type="button" data-action="translate-issue">'
+          + escapeHtml(translation.showing ? t("translate.original") : t("translate.translation")) + "</button>";
+      }
+      if (translationSource !== state.lang && reportLang !== "unknown") {
+        return '<button class="btn btn-ghost btn-small translate-btn" type="button" data-action="translate-issue">'
+          + escapeHtml(t("translate.issueAction")) + "</button>";
+      }
+      return "";
+    })();
+
     return '<div class="issue-head">'
       + '<div class="issue-key-line"><span class="issue-key">' + escapeHtml(issue.key) + "</span>"
       + typeBadge(fields.issuetype && fields.issuetype.name) + statusBadge(status) + resolutionBadge(resolution) + reportLanguageBadge(reportLang)
+      + translationButton
       + '<a class="btn btn-ghost btn-small" href="' + OFFICIAL_BROWSE + encodeURIComponent(issue.key) + '" target="_blank" rel="noopener noreferrer">'
       + escapeHtml(t("issue.openMojira")) + ' <span aria-hidden="true">↗</span></a></div>'
-      + "<h1>" + escapeHtml(summary) + "</h1>"
-      + '<p class="issue-original-note">' + escapeHtml(t("issue.originalLanguage")) + "</p>"
+      + "<h1>" + escapeHtml(summaryText) + (showingTranslation ? ' <span class="translation-badge">' + escapeHtml(t("translate.translation")) + "</span>" : "") + "</h1>"
+      + '<p class="issue-original-note">' + escapeHtml(showingTranslation ? t("translate.note") : t("issue.originalLanguage")) + "</p>"
+      + (translation && translation.error ? '<div class="notice notice-warning">' + escapeHtml(t("translate.error")) + "</div>" : "")
       + "</div>"
       + '<div class="issue-layout">'
       + '<div class="issue-main-column">'
       + '<section class="content-panel"><h2>' + escapeHtml(t("issue.description")) + "</h2>"
-      + '<div class="issue-description">' + (descriptionHtml || '<p class="muted">' + escapeHtml(t("issue.noDescription")) + "</p>") + "</div></section>"
+      + '<div class="issue-description">' + (descriptionToShow || '<p class="muted">' + escapeHtml(t("issue.noDescription")) + "</p>") + "</div></section>"
       + commentsPanel
       + "</div>"
       + '<aside class="issue-sidebar">'
@@ -973,6 +1084,184 @@
       + attachmentsPanel
       + environmentPanel
       + "</aside></div>";
+  }
+
+  function normalizeTranslationSource(code) {
+    if (!code || code === "unknown" || code === "other") return "en";
+    return code;
+  }
+
+  function commentBodyHtml(comment) {
+    if (typeof comment.renderedBody === "string" && comment.renderedBody.trim()) {
+      return ADF.sanitizeHtml(comment.renderedBody);
+    }
+    return ADF.renderRichValue(comment.body);
+  }
+
+  function collectTranslatableTextNodes(root, target) {
+    if (!root) return;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode: function (node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        if (parent.closest("code, pre, script, style, textarea, [data-no-translate], .adf-media")) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    while (walker.nextNode()) target.push(walker.currentNode);
+  }
+
+  function findIssueRow(key) {
+    return Array.from(document.querySelectorAll("[data-issue-key]")).find(function (element) {
+      return element.getAttribute("data-issue-key") === key;
+    }) || null;
+  }
+
+  function updateSummaryRow(key) {
+    const row = findIssueRow(key);
+    if (!row) return;
+    const translation = state.translations[key];
+    if (!translation || !translation.summary) return;
+    const summaryElement = row.querySelector(".issue-summary");
+    if (summaryElement) {
+      summaryElement.textContent = translation.summary.showing ? translation.summary.translated : translation.summary.original;
+    }
+    const button = row.querySelector('[data-action="translate-summary"]');
+    if (button) {
+      button.disabled = false;
+      button.textContent = translation.summary.showing ? t("translate.original") : t("translate.translation");
+      button.setAttribute("aria-label", button.textContent + " " + key);
+    }
+  }
+
+  async function handleTranslateSummary(key) {
+    const existing = state.translations[key];
+    if (existing && existing.summary) {
+      existing.summary.showing = !existing.summary.showing;
+      updateSummaryRow(key);
+      return;
+    }
+
+    const row = findIssueRow(key);
+    if (!row) return;
+    const summaryElement = row.querySelector(".issue-summary");
+    const button = row.querySelector('[data-action="translate-summary"]');
+    const original = summaryElement ? summaryElement.textContent : "";
+    if (!original.trim()) return;
+
+    const source = normalizeTranslationSource(API.detectReportLanguage(original));
+    const target = state.lang;
+    if (source === target) return;
+
+    if (button) {
+      button.disabled = true;
+      button.textContent = t("translate.loading");
+    }
+
+    try {
+      const translations = await API.translateTexts([original], source, target);
+      state.translations[key] = {
+        summary: {
+          original: original,
+          translated: translations[0],
+          showing: true,
+          source: source,
+          target: target
+        }
+      };
+      updateSummaryRow(key);
+    } catch (error) {
+      if (button) {
+        button.disabled = false;
+        button.textContent = t("translate.action");
+        button.title = t("translate.error");
+      }
+    }
+  }
+
+  async function handleTranslateIssue() {
+    const issue = state.issue.data;
+    if (!issue) return;
+
+    const existing = state.issue.translation;
+    if (existing && existing.loading) return;
+    if (existing && existing.summary) {
+      existing.showing = !existing.showing;
+      if (state.translations[issue.key] && state.translations[issue.key].summary) {
+        state.translations[issue.key].summary.showing = existing.showing;
+      }
+      updateSummaryRow(issue.key);
+      renderIssueContent();
+      return;
+    }
+
+    state.issue.translation = { loading: true, showing: false, error: null };
+    renderIssueContent();
+
+    try {
+      const fields = issue.fields || {};
+      const summary = fields.summary || issue.key;
+      const descriptionHtml = ADF.renderDescription(issue);
+      const comments = state.issue.comments || [];
+      const source = normalizeTranslationSource(API.detectReportLanguage(summary + " " + (ADF.textFromAdf(fields.description) || "")));
+      const target = state.lang;
+
+      const descriptionContainer = document.createElement("div");
+      descriptionContainer.innerHTML = descriptionHtml;
+      const commentContainers = comments.map(function (comment) {
+        const container = document.createElement("div");
+        container.innerHTML = commentBodyHtml(comment);
+        return container;
+      });
+
+      const nodes = [];
+      collectTranslatableTextNodes(descriptionContainer, nodes);
+      commentContainers.forEach(function (container) {
+        collectTranslatableTextNodes(container, nodes);
+      });
+
+      const texts = nodes.map(function (node) { return node.nodeValue; });
+      const translatedTexts = texts.length ? await API.translateTexts(texts, source, target) : [];
+      nodes.forEach(function (node, index) {
+        if (translatedTexts[index] !== undefined) node.nodeValue = translatedTexts[index];
+      });
+
+      const summaryTranslations = await API.translateTexts([summary], source, target);
+      const translatedCommentBodies = {};
+      comments.forEach(function (comment, index) {
+        translatedCommentBodies[comment.id] = commentContainers[index].innerHTML;
+      });
+
+      state.issue.translation = {
+        loading: false,
+        showing: true,
+        error: null,
+        source: source,
+        target: target,
+        summary: { original: summary, translated: summaryTranslations[0] || summary },
+        description: { original: descriptionHtml, translated: descriptionContainer.innerHTML },
+        commentBodies: translatedCommentBodies
+      };
+      state.translations[issue.key] = {
+        summary: {
+          original: summary,
+          translated: summaryTranslations[0] || summary,
+          showing: true,
+          source: source,
+          target: target
+        }
+      };
+      updateSummaryRow(issue.key);
+      renderIssueContent();
+    } catch (error) {
+      state.issue.translation = {
+        loading: false,
+        showing: false,
+        error: (error && error.message) || t("translate.error")
+      };
+      renderIssueContent();
+    }
   }
 
   function plainValue(value) {
@@ -992,7 +1281,7 @@
     location.hash = "#/issue/" + encodeURIComponent(key);
   }
 
-  function handleAction(action) {
+  function handleAction(action, element) {
     if (!action) return;
     if (action === "retry-issues") {
       loadIssues();
@@ -1017,16 +1306,23 @@
     } else if (action === "collapse-attachments") {
       state.issue.attachmentsExpanded = false;
       renderIssueContent();
+    } else if (action === "translate-summary") {
+      const key = element && element.getAttribute("data-key");
+      if (key) handleTranslateSummary(key);
+    } else if (action === "translate-issue") {
+      handleTranslateIssue();
     }
   }
 
   function handlePage(action) {
     const list = state.list;
+    const isSearch = list.mode === "search";
+    const canNext = isSearch ? !list.isLast : (!list.isLast && (list.page < 8 || Boolean(list.nextPageToken)));
     if (action === "prev" && list.page > 0) {
       list.page -= 1;
       loadIssues();
       window.scrollTo({ top: 0, behavior: "smooth" });
-    } else if (action === "next" && !list.isLast && (list.page < 8 || Boolean(list.nextPageToken))) {
+    } else if (action === "next" && canNext) {
       list.page += 1;
       loadIssues();
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1083,7 +1379,7 @@
       app.addEventListener("click", function (event) {
         const actionElement = event.target.closest("[data-action]");
         if (actionElement) {
-          handleAction(actionElement.getAttribute("data-action"));
+          handleAction(actionElement.getAttribute("data-action"), actionElement);
           return;
         }
         const issueRow = event.target.closest("[data-issue-key]");
@@ -1096,6 +1392,7 @@
       });
       app.addEventListener("keydown", function (event) {
         if (event.key !== "Enter" && event.key !== " ") return;
+        if (event.target.closest("button, a, input, select, textarea")) return;
         const issueRow = event.target.closest("[data-issue-key]");
         if (!issueRow) return;
         event.preventDefault();

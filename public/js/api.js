@@ -48,6 +48,7 @@
         return { sortField: "updated", sortAsc: false };
       case "priority":
         return { sortField: "priority", sortAsc: false };
+      case "relevance":
       case "newest":
       default:
         return { sortField: "created", sortAsc: false };
@@ -115,6 +116,41 @@
       body: JSON.stringify({ issueKey: key })
     });
     return Array.isArray(data) ? data : [];
+  }
+
+  async function searchIndexed(options) {
+    const params = new URLSearchParams();
+    params.set("q", options.query || "");
+    params.set("sort", options.sort || "relevance");
+    params.set("page", String(options.page || 0));
+    params.set("limit", String(options.limit || 25));
+    if (options.status) params.set("status", options.status);
+    if (options.resolution) params.set("resolution", options.resolution);
+    const data = await requestJson("/api/search?" + params.toString(), {
+      headers: { Accept: "application/json" }
+    });
+    if (!data || !Array.isArray(data.issues)) {
+      throw new Error("The search endpoint returned an unexpected response.");
+    }
+    return data;
+  }
+
+  async function translateTexts(texts, source, target) {
+    if (!Array.isArray(texts) || !texts.length) return [];
+    const output = [];
+    for (let offset = 0; offset < texts.length; offset += 40) {
+      const chunk = texts.slice(offset, offset + 40);
+      const data = await requestJson("/api/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ texts: chunk, source, target })
+      });
+      if (!data || data.ok !== true || !Array.isArray(data.translations)) {
+        throw new Error((data && data.error) || "Translation failed.");
+      }
+      output.push(...data.translations);
+    }
+    return output;
   }
 
   function mirrorUrl(params) {
@@ -279,6 +315,8 @@
     buildJql,
     sortToParams,
     searchIssues,
+    searchIndexed,
+    translateTexts,
     getIssue,
     getComments,
     fetchStats,
