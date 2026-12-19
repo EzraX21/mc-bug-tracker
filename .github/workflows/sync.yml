@@ -56,5 +56,5 @@ jobs:
           if [ -n "${{ inputs.limit }}" ]; then ARGS+=("--limit" "${{ inputs.limit }}"); fi
           node scripts/sync.mjs "${ARGS[@]}"
           if [ "$MODE" = "incremental" ]; then
-            node scripts/sync.mjs --mode comments --comments-limit 200
+            node scripts/sync.mjs --mode comments --comments-limit 2000
           fi

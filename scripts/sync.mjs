@@ -20,7 +20,7 @@ const MAX_PAGES = 9;
 const UPSERT_BATCH = 10; // D1 caps bound parameters at 100 per statement (10 rows x 10 cols = 100)
 
 function parseArgs(argv) {
-  const args = { mode: "incremental", since: null, until: null, limit: Infinity, commentsLimit: 200, concurrency: 4 };
+  const args = { mode: "incremental", since: null, until: null, limit: Infinity, commentsLimit: 2000, concurrency: 4 };
   for (let index = 0; index < argv.length; index += 1) {
     const key = argv[index];
     const value = argv[index + 1];
@@ -334,27 +334,40 @@ async function runIncremental() {
 
 async function runComments() {
   const rows = await d1(
-    "SELECT key, updated FROM issues WHERE comments_indexed_at IS NULL AND updated >= ? ORDER BY updated DESC LIMIT ?",
-    [new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString(), Math.max(1, args.commentsLimit)]
+    "SELECT key FROM issues WHERE comments_indexed_at IS NULL ORDER BY updated DESC LIMIT ?",
+    [Math.max(1, args.commentsLimit)]
   );
   log(`comments: ${rows.length} issues`);
   let count = 0;
-  for (const row of rows) {
-    try {
-      const comments = await fetchComments(row.key);
-      const text = comments.map((comment) => {
-        if (comment.renderedBody) return htmlToText(comment.renderedBody);
-        return adfToText(comment.body);
-      }).filter(Boolean).join("\n");
-      await retry(async () => {
-        await d1("UPDATE issues SET comments = ?, comments_indexed_at = ? WHERE key = ?", [text, new Date().toISOString(), row.key]);
-      }, `comments upsert ${row.key}`);
-      count += 1;
-      if (count % 25 === 0) log(`comments indexed ${count}/${rows.length}`);
-    } catch (error) {
-      log(`comments failed ${row.key}: ${error.message}`);
+  let cursor = 0;
+  const now = new Date().toISOString();
+
+  async function worker() {
+    while (cursor < rows.length) {
+      const index = cursor;
+      cursor += 1;
+      const row = rows[index];
+      try {
+        const comments = await fetchComments(row.key);
+        const text = comments.map((comment) => {
+          if (comment.renderedBody) return htmlToText(comment.renderedBody);
+          return adfToText(comment.body);
+        }).filter(Boolean).join("\n").slice(0, 4000);
+        await retry(async () => {
+          await d1("UPDATE issues SET comments = ?, comments_indexed_at = ? WHERE key = ?", [text, now, row.key]);
+        }, `comments upsert ${row.key}`);
+        count += 1;
+        if (count % 25 === 0) log(`comments indexed ${count}/${rows.length}`);
+      } catch (error) {
+        // Mark as attempted so a permanently failing issue does not block the queue.
+        await d1("UPDATE issues SET comments_indexed_at = ? WHERE key = ?", [now, row.key]).catch(() => {});
+        log(`comments failed ${row.key}: ${error.message}`);
+      }
     }
   }
+
+  const workers = Array.from({ length: Math.max(1, args.concurrency + 2) }, () => worker());
+  await Promise.all(workers);
   log(`comments done: ${count}/${rows.length}`);
 }
 
