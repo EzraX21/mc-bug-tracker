@@ -24,13 +24,13 @@ Then implement, verify, and archive the change when its tasks are done. The `spe
 
 ## Current work
 
-- No open change.
+- `search-and-translation` — Weighted search index and issue translation (5/5 tasks)
 
 ## Capabilities
 
 - (No capability specs yet; add `openspec/specs/<capability>/spec.md`.)
 
-_Last generated: 2026-12-18T03:44:06.609Z_
+_Last generated: 2026-12-19T06:25:16.540Z_
 <!-- dsh-spec-kit:end -->
 
 ## User notes
