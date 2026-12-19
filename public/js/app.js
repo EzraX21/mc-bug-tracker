@@ -1204,12 +1204,13 @@
       const summary = fields.summary || issue.key;
       const descriptionHtml = ADF.renderDescription(issue);
       const comments = state.issue.comments || [];
+      const commentsForTranslation = comments.slice(0, COMMENT_LIMIT);
       const source = normalizeTranslationSource(API.detectReportLanguage(summary + " " + (ADF.textFromAdf(fields.description) || "")));
       const target = state.lang;
 
       const descriptionContainer = document.createElement("div");
       descriptionContainer.innerHTML = descriptionHtml;
-      const commentContainers = comments.map(function (comment) {
+      const commentContainers = commentsForTranslation.map(function (comment) {
         const container = document.createElement("div");
         container.innerHTML = commentBodyHtml(comment);
         return container;
@@ -1221,15 +1222,17 @@
         collectTranslatableTextNodes(container, nodes);
       });
 
-      const texts = nodes.map(function (node) { return node.nodeValue; });
+      // Bound the number of model calls for very long issues.
+      const limitedNodes = nodes.slice(0, 100);
+      const texts = limitedNodes.map(function (node) { return node.nodeValue; });
       const translatedTexts = texts.length ? await API.translateTexts(texts, source, target) : [];
-      nodes.forEach(function (node, index) {
+      limitedNodes.forEach(function (node, index) {
         if (translatedTexts[index] !== undefined) node.nodeValue = translatedTexts[index];
       });
 
       const summaryTranslations = await API.translateTexts([summary], source, target);
       const translatedCommentBodies = {};
-      comments.forEach(function (comment, index) {
+      commentsForTranslation.forEach(function (comment, index) {
         translatedCommentBodies[comment.id] = commentContainers[index].innerHTML;
       });
 
